@@ -1,0 +1,89 @@
+name: Reusable Security Scan
+
+on:
+  workflow_call:
+    inputs:
+      severity:
+        description: "Trivy severity levels to fail on"
+        required: false
+        type: string
+        default: "CRITICAL,HIGH"
+      ignore-unfixed:
+        description: "Ignore unfixed CVEs in Trivy"
+        required: false
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: "Fail the workflow when findings are detected"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks CLI
+        run: |
+          GITLEAKS_VERSION="8.24.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Run Gitleaks
+        run: |
+          set +e
+          gitleaks detect --source . --verbose --redact
+          EXIT_CODE=$?
+          if [ "$EXIT_CODE" -ne 0 ] && [ "${{ inputs.fail-on-findings }}" = "true" ]; then
+            exit "$EXIT_CODE"
+          fi
+
+  trivy:
+    name: Dependencies & IaC Scan (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy filesystem & misconfig scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,misconfig"
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: ${{ inputs.ignore-unfixed }}
+          exit-code: ${{ inputs.fail-on-findings && '1' || '0' }}
+          format: "table"
+
+  semgrep:
+    name: Static Analysis (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep security audit
+        run: |
+          set +e
+          semgrep scan \
+            --config p/security-audit \
+            --severity ERROR \
+            --error \
+            --metrics=off
+          EXIT_CODE=$?
+          if [ "$EXIT_CODE" -ne 0 ] && [ "${{ inputs.fail-on-findings }}" = "true" ]; then
+            exit "$EXIT_CODE"
+          fi
